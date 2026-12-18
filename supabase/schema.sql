@@ -186,3 +186,60 @@ do $$ begin alter publication supabase_realtime add table public.messages;
 exception when duplicate_object then null; when undefined_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.call_members;
 exception when duplicate_object then null; when undefined_object then null; end $$;
+
+-- VOICE GLOBAL COMMUNITY: public chat and one shared voice room.
+create table if not exists public.global_messages (
+ id uuid primary key default gen_random_uuid(),
+ author_id uuid not null references public.profiles(id) on delete cascade,
+ body text not null check(char_length(body) between 1 and 4000),
+ created_at timestamptz not null default now()
+);
+create index if not exists global_messages_created_idx on public.global_messages(created_at desc);
+alter table public.global_messages enable row level security;
+drop policy if exists "Authenticated users can read global chat" on public.global_messages;
+create policy "Authenticated users can read global chat" on public.global_messages
+ for select to authenticated using(true);
+drop policy if exists "Authenticated users can post to global chat" on public.global_messages;
+create policy "Authenticated users can post to global chat" on public.global_messages
+ for insert to authenticated with check((select auth.uid())=author_id);
+grant select,insert on public.global_messages to authenticated;
+
+-- Create the permanent LiveKit-backed room using an existing profile as owner.
+do $$
+declare owner_id uuid;
+begin
+ select id into owner_id from public.profiles order by created_at limit 1;
+ if owner_id is not null then
+  insert into public.call_rooms(room_key,title,created_by)
+  values('voice-global-community','Servidor Global',owner_id)
+  on conflict(room_key) do nothing;
+ end if;
+end $$;
+
+-- Every existing account receives access to the global room.
+insert into public.call_members(room_id,user_id,status,joined_at)
+select cr.id,p.id,'invited',null
+from public.call_rooms cr cross join public.profiles p
+where cr.room_key='voice-global-community'
+on conflict(room_id,user_id) do nothing;
+
+-- Every newly registered profile is automatically added to the global room.
+create or replace function private.add_new_profile_to_global_call()
+returns trigger language plpgsql security definer set search_path=''
+as $$
+begin
+ insert into public.call_members(room_id,user_id,status)
+ select cr.id,new.id,'invited'
+ from public.call_rooms cr
+ where cr.room_key='voice-global-community'
+ on conflict(room_id,user_id) do nothing;
+ return new;
+end;
+$$;
+revoke all on function private.add_new_profile_to_global_call() from public,anon,authenticated;
+drop trigger if exists add_profile_to_global_call on public.profiles;
+create trigger add_profile_to_global_call after insert on public.profiles
+for each row execute function private.add_new_profile_to_global_call();
+
+do $$ begin alter publication supabase_realtime add table public.global_messages;
+exception when duplicate_object then null; when undefined_object then null; end $$;
