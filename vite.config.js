@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/Voice/',
+  // Relative asset paths work reliably on GitHub Pages project sites.
+  base: './',
   build: {
     outDir: 'dist',
     assetsDir: 'assets'
