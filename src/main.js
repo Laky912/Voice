@@ -114,5 +114,25 @@ async function respondRequest(id,status){const {error}=await state.supabase.from
 async function logout(){if(state.call)await endCall();if(state.channel)await state.supabase.removeChannel(state.channel);if(state.presenceChannel)await state.supabase.removeChannel(state.presenceChannel);await state.supabase.auth.signOut();state.user=null;state.profile=null;state.friends=[];state.selected=null;authView();}
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action;try{if(a==='logout')await logout();else if(a==='go-friends')navigate('friends');else if(a==='go-messages')navigate('messages');else if(a==='go-calls')navigate('calls');else if(a==='open-chat'){await openChat(b.dataset.id);}else if(a==='accept-request')await respondRequest(b.dataset.id,'accepted');else if(a==='reject-request')await respondRequest(b.dataset.id,'rejected');else if(a==='create-call')await createCall();else if(a==='confirm-create-call')await confirmCreateCall();else if(a==='close-modal')$('#modal-root').innerHTML='';else if(a==='join-call')await joinCall(b.dataset.id);else if(a==='start-call')await createCall();else if(a==='end-call')await endCall();else if(a==='toggle-mic')await toggleMic();else if(a==='toggle-camera')await toggleCamera();else if(a==='toggle-screen')await toggleScreen();else if(a==='notifications'){if('Notification'in window){const p=await Notification.requestPermission();toast(p==='granted'?'Notificaciones activadas.':'Notificaciones no autorizadas.');}}}catch(err){toast(err.message||'Algo salió mal.','error');}});
 async function enterApp(user){state.user=user;const {data:profile,error}=await state.supabase.from('profiles').select('*').eq('id',user.id).single();if(error||!profile){toast('No encontramos tu perfil. Ejecuta el SQL de configuración.','error');await state.supabase.auth.signOut();return;}state.profile=profile;shell();if('Notification'in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{});}
-async function boot(){const url=env.VITE_SUPABASE_URL||'https://yhzkkayzorcedmvpoens.supabase.co',key=env.VITE_SUPABASE_PUBLISHABLE_KEY||'sb_publishable_tiieFjuMvnOw7ANfKLWVBg_l61k0Uhc';if(url&&key&&!url.includes('YOUR_PROJECT'))state.supabase=createClient(url,key);if(!state.supabase){authView();toast('Conecta Supabase para activar cuentas, chat y llamadas.','warn');return;}const {data:{session}}=await state.supabase.auth.getSession();state.supabase.auth.onAuthStateChange((event,s)=>{if(event==='SIGNED_OUT'||!s){state.user=null;state.profile=null;authView();}});if(!session){authView();return;}await enterApp(session.user);}
+async function boot(){
+  // Render the sign-in screen immediately so a network/auth issue never leaves
+  // the GitHub Pages site as a blank page.
+  authView();
+  try {
+    const url=env.VITE_SUPABASE_URL||'https://yhzkkayzorcedmvpoens.supabase.co';
+    const key=env.VITE_SUPABASE_PUBLISHABLE_KEY||'sb_publishable_tiieFjuMvnOw7ANfKLWVBg_l61k0Uhc';
+    if(url&&key&&!url.includes('YOUR_PROJECT'))state.supabase=createClient(url,key);
+    if(!state.supabase){toast('Conecta Supabase para activar cuentas, chat y llamadas.','warn');return;}
+    const {data,error}=await state.supabase.auth.getSession();
+    if(error)throw error;
+    state.supabase.auth.onAuthStateChange((event,s)=>{
+      if(event==='SIGNED_OUT'||!s){state.user=null;state.profile=null;authView();}
+    });
+    if(data?.session)await enterApp(data.session.user);
+  } catch(err) {
+    console.error('VOICE boot error:',err);
+    authView();
+    toast('VOICE cargó, pero no pudo conectar con Supabase: '+(err.message||'error de conexión'),'error');
+  }
+}
 boot();
