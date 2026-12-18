@@ -127,14 +127,49 @@ using((select auth.uid())=created_by) with check((select auth.uid())=created_by)
 drop policy if exists "Users can view their own call membership" on public.call_members;
 create policy "Users can view their own call membership" on public.call_members for select to authenticated
 using((select auth.uid())=user_id);
+-- Break the call_rooms <-> call_members RLS recursion.
+-- Run this migration in Supabase SQL Editor.
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+create or replace function private.can_invite_to_call(_room_id uuid, _invitee_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $
+  select exists (
+    select 1
+    from public.call_rooms cr
+    where cr.id = _room_id
+      and cr.created_by = (select auth.uid())
+      and (
+        _invitee_id = (select auth.uid())
+        or exists (
+          select 1
+          from public.friend_requests fr
+          where fr.status = 'accepted'
+            and (
+              (fr.from_user = cr.created_by and fr.to_user = _invitee_id)
+              or (fr.to_user = cr.created_by and fr.from_user = _invitee_id)
+            )
+        )
+      )
+  );
+$;
+
+revoke all on function private.can_invite_to_call(uuid, uuid) from public, anon;
+grant execute on function private.can_invite_to_call(uuid, uuid) to authenticated;
+
 drop policy if exists "Room creator can invite friends" on public.call_members;
-create policy "Room creator can invite friends" on public.call_members for insert to authenticated
-with check(
- exists(select 1 from public.call_rooms cr where cr.id=room_id and cr.created_by=(select auth.uid()))
- and (user_id=(select auth.uid()) or exists(
-  select 1 from public.call_rooms cr where cr.id=room_id and public.are_friends(cr.created_by,user_id)
- ))
-);
+create policy "Room creator can invite friends"
+on public.call_members
+for insert
+to authenticated
+with check (private.can_invite_to_call(room_id, user_id));
+
 drop policy if exists "Users can update their own call membership" on public.call_members;
 create policy "Users can update their own call membership" on public.call_members for update to authenticated
 using((select auth.uid())=user_id) with check((select auth.uid())=user_id and status in('joined','declined'));
