@@ -1,151 +1,153 @@
--- VOICE database foundation
--- Run this file in the Supabase SQL Editor after creating a project.
-
+-- VOICE complete database schema
+-- Run once in Supabase SQL Editor. All exposed public tables use RLS.
 create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
-  nickname text not null unique,
-  created_at timestamptz not null default now(),
-  constraint nickname_format check (nickname ~ '^[A-Za-z0-9_]{3,16}$')
+ id uuid primary key references auth.users(id) on delete cascade,
+ nickname text not null unique,
+ created_at timestamptz not null default now(),
+ constraint nickname_format check (nickname ~ '^[A-Za-z0-9_]{3,16}$')
 );
-
 create table if not exists public.friend_requests (
-  id uuid primary key default gen_random_uuid(),
-  from_user uuid not null references public.profiles(id) on delete cascade,
-  to_user uuid not null references public.profiles(id) on delete cascade,
-  status text not null default 'pending' check (status in ('pending','accepted','rejected')),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  constraint no_self_friend_request check (from_user <> to_user),
-  constraint unique_friend_request_pair unique (from_user, to_user)
+ id uuid primary key default gen_random_uuid(),
+ from_user uuid not null references public.profiles(id) on delete cascade,
+ to_user uuid not null references public.profiles(id) on delete cascade,
+ status text not null default 'pending' check(status in ('pending','accepted','rejected')),
+ created_at timestamptz not null default now(),
+ updated_at timestamptz not null default now(),
+ constraint no_self_friend_request check(from_user<>to_user),
+ constraint unique_friend_request_pair unique(from_user,to_user)
 );
-
 create table if not exists public.messages (
-  id uuid primary key default gen_random_uuid(),
-  sender_id uuid not null references public.profiles(id) on delete cascade,
-  recipient_id uuid not null references public.profiles(id) on delete cascade,
-  body text not null check (char_length(body) between 1 and 4000),
-  created_at timestamptz not null default now(),
-  constraint no_self_message check (sender_id <> recipient_id)
+ id uuid primary key default gen_random_uuid(),
+ sender_id uuid not null references public.profiles(id) on delete cascade,
+ recipient_id uuid not null references public.profiles(id) on delete cascade,
+ body text not null check(char_length(body) between 1 and 4000),
+ created_at timestamptz not null default now(),
+ constraint no_self_message check(sender_id<>recipient_id)
 );
+create table if not exists public.call_rooms (
+ id uuid primary key default gen_random_uuid(),
+ room_key text not null unique,
+ title text not null default 'Llamada grupal',
+ created_by uuid not null references public.profiles(id) on delete cascade,
+ created_at timestamptz not null default now()
+);
+create table if not exists public.call_members (
+ room_id uuid not null references public.call_rooms(id) on delete cascade,
+ user_id uuid not null references public.profiles(id) on delete cascade,
+ status text not null default 'invited' check(status in ('invited','joined','declined')),
+ invited_at timestamptz not null default now(),
+ joined_at timestamptz,
+ primary key(room_id,user_id)
+);
+create index if not exists friend_requests_to_status_idx on public.friend_requests(to_user,status,created_at desc);
+create index if not exists friend_requests_from_status_idx on public.friend_requests(from_user,status,created_at desc);
+create index if not exists messages_pair_created_idx on public.messages(sender_id,recipient_id,created_at desc);
+create index if not exists call_members_user_status_idx on public.call_members(user_id,status,invited_at desc);
 
-create index if not exists friend_requests_to_status_idx
-  on public.friend_requests(to_user, status, created_at desc);
-create index if not exists friend_requests_from_status_idx
-  on public.friend_requests(from_user, status, created_at desc);
-create index if not exists messages_pair_created_idx
-  on public.messages(sender_id, recipient_id, created_at desc);
-create index if not exists messages_recipient_created_idx
-  on public.messages(recipient_id, created_at desc);
+create or replace function public.handle_new_voice_user()
+returns trigger language plpgsql security definer set search_path=''
+as $$
+declare requested_nickname text;
+begin
+ requested_nickname:=new.raw_user_meta_data->>'nickname';
+ if requested_nickname is null or requested_nickname !~ '^[A-Za-z0-9_]{3,16}$' then
+  raise exception 'A valid VOICE nickname is required';
+ end if;
+ insert into public.profiles(id,nickname) values(new.id,requested_nickname);
+ return new;
+end;
+$$;
+revoke all on function public.handle_new_voice_user() from public,anon,authenticated;
+drop trigger if exists on_voice_auth_user_created on auth.users;
+create trigger on_voice_auth_user_created after insert on auth.users
+for each row execute procedure public.handle_new_voice_user();
+
+create or replace function public.touch_friend_request_updated_at()
+returns trigger language plpgsql set search_path=''
+as $$ begin new.updated_at=now(); return new; end; $$;
+drop trigger if exists friend_request_updated_at on public.friend_requests;
+create trigger friend_request_updated_at before update on public.friend_requests
+for each row execute procedure public.touch_friend_request_updated_at();
+
+create or replace function public.are_friends(a uuid,b uuid)
+returns boolean language sql stable security invoker set search_path=''
+as $$
+ select exists(select 1 from public.friend_requests fr
+  where fr.status='accepted'
+  and ((fr.from_user=a and fr.to_user=b) or (fr.from_user=b and fr.to_user=a)));
+$$;
+revoke all on function public.are_friends(uuid,uuid) from public,anon;
+grant execute on function public.are_friends(uuid,uuid) to authenticated;
 
 alter table public.profiles enable row level security;
 alter table public.friend_requests enable row level security;
 alter table public.messages enable row level security;
+alter table public.call_rooms enable row level security;
+alter table public.call_members enable row level security;
 
--- A profile is created automatically when an Auth user is registered with
--- user_metadata.nickname. The client cannot choose another user's profile ID.
-create or replace function public.handle_new_voice_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  requested_nickname text;
-begin
-  requested_nickname := new.raw_user_meta_data ->> 'nickname';
-  if requested_nickname is null
-     or requested_nickname !~ '^[A-Za-z0-9_]{3,16}$' then
-    raise exception 'A valid VOICE nickname is required';
-  end if;
-
-  insert into public.profiles (id, nickname)
-  values (new.id, requested_nickname);
-
-  return new;
-end;
-$$;
-
-drop trigger if exists on_voice_auth_user_created on auth.users;
-create trigger on_voice_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_voice_user();
-
-create or replace function public.touch_friend_request_updated_at()
-returns trigger
-language plpgsql
-set search_path = ''
-as $$
-begin
-  new.updated_at = now();
-  return new;
-end;
-$$;
-
-drop trigger if exists friend_request_updated_at on public.friend_requests;
-create trigger friend_request_updated_at
-  before update on public.friend_requests
-  for each row execute procedure public.touch_friend_request_updated_at();
-
--- Profiles are searchable by signed-in users; only the owner can modify one.
 drop policy if exists "Signed-in users can view profiles" on public.profiles;
-create policy "Signed-in users can view profiles"
-  on public.profiles for select to authenticated using (true);
+create policy "Signed-in users can view profiles" on public.profiles for select to authenticated using(true);
 drop policy if exists "Users can update their own profile" on public.profiles;
-create policy "Users can update their own profile"
-  on public.profiles for update to authenticated
-  using (auth.uid() = id) with check (auth.uid() = id);
+create policy "Users can update their own profile" on public.profiles for update to authenticated
+using((select auth.uid())=id) with check((select auth.uid())=id);
 
--- Friend requests can be created by the sender and read by either participant.
 drop policy if exists "Participants can read friend requests" on public.friend_requests;
-create policy "Participants can read friend requests"
-  on public.friend_requests for select to authenticated
-  using (auth.uid() = from_user or auth.uid() = to_user);
+create policy "Participants can read friend requests" on public.friend_requests for select to authenticated
+using((select auth.uid())=from_user or (select auth.uid())=to_user);
 drop policy if exists "Users can send friend requests" on public.friend_requests;
-create policy "Users can send friend requests"
-  on public.friend_requests for insert to authenticated
-  with check (auth.uid() = from_user and status = 'pending');
+create policy "Users can send friend requests" on public.friend_requests for insert to authenticated
+with check((select auth.uid())=from_user and status='pending');
 drop policy if exists "Recipient can respond to friend requests" on public.friend_requests;
-create policy "Recipient can respond to friend requests"
-  on public.friend_requests for update to authenticated
-  using (auth.uid() = to_user and status = 'pending')
-  with check (auth.uid() = to_user and status in ('accepted','rejected'));
+create policy "Recipient can respond to friend requests" on public.friend_requests for update to authenticated
+using((select auth.uid())=to_user and status='pending')
+with check((select auth.uid())=to_user and status in('accepted','rejected'));
 
--- Direct messages are available only to the two users in an accepted friendship.
 drop policy if exists "Friends can read direct messages" on public.messages;
-create policy "Friends can read direct messages"
-  on public.messages for select to authenticated
-  using (
-    auth.uid() = sender_id or auth.uid() = recipient_id
-  );
+create policy "Friends can read direct messages" on public.messages for select to authenticated
+using(((select auth.uid())=sender_id or (select auth.uid())=recipient_id) and public.are_friends(sender_id,recipient_id));
 drop policy if exists "Users can send direct messages to friends" on public.messages;
-create policy "Users can send direct messages to friends"
-  on public.messages for insert to authenticated
-  with check (
-    auth.uid() = sender_id
-    and exists (
-      select 1 from public.friend_requests fr
-      where fr.status = 'accepted'
-        and (
-          (fr.from_user = sender_id and fr.to_user = recipient_id)
-          or
-          (fr.from_user = recipient_id and fr.to_user = sender_id)
-        )
-    )
-  );
+create policy "Users can send direct messages to friends" on public.messages for insert to authenticated
+with check((select auth.uid())=sender_id and public.are_friends(sender_id,recipient_id));
 
--- Realtime is used for incoming direct messages and friend-request updates.
-do $$
-begin
-  alter publication supabase_realtime add table public.messages;
-exception when duplicate_object then null;
-when undefined_object then null;
-end $$;
+drop policy if exists "Call members can view their rooms" on public.call_rooms;
+create policy "Call members can view their rooms" on public.call_rooms for select to authenticated
+using(created_by=(select auth.uid()) or exists(
+ select 1 from public.call_members cm where cm.room_id=id and cm.user_id=(select auth.uid())
+));
+drop policy if exists "Users can create call rooms" on public.call_rooms;
+create policy "Users can create call rooms" on public.call_rooms for insert to authenticated
+with check((select auth.uid())=created_by);
+drop policy if exists "Room creator can update room" on public.call_rooms;
+create policy "Room creator can update room" on public.call_rooms for update to authenticated
+using((select auth.uid())=created_by) with check((select auth.uid())=created_by);
 
-do $$
-begin
-  alter publication supabase_realtime add table public.friend_requests;
-exception when duplicate_object then null;
-when undefined_object then null;
-end $$;
+-- A user can read only their own membership row. This avoids recursive RLS.
+drop policy if exists "Users can view their own call membership" on public.call_members;
+create policy "Users can view their own call membership" on public.call_members for select to authenticated
+using((select auth.uid())=user_id);
+drop policy if exists "Room creator can invite friends" on public.call_members;
+create policy "Room creator can invite friends" on public.call_members for insert to authenticated
+with check(
+ exists(select 1 from public.call_rooms cr where cr.id=room_id and cr.created_by=(select auth.uid()))
+ and (user_id=(select auth.uid()) or exists(
+  select 1 from public.call_rooms cr where cr.id=room_id and public.are_friends(cr.created_by,user_id)
+ ))
+);
+drop policy if exists "Users can update their own call membership" on public.call_members;
+create policy "Users can update their own call membership" on public.call_members for update to authenticated
+using((select auth.uid())=user_id) with check((select auth.uid())=user_id and status in('joined','declined'));
+
+grant select,update on public.profiles to authenticated;
+grant select,insert,update on public.friend_requests to authenticated;
+grant select,insert on public.messages to authenticated;
+grant select,insert,update on public.call_rooms to authenticated;
+grant select,insert,update on public.call_members to authenticated;
+
+do $$ begin alter publication supabase_realtime add table public.friend_requests;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.messages;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.call_members;
+exception when duplicate_object then null; when undefined_object then null; end $$;
