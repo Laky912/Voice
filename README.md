@@ -1,45 +1,80 @@
 # VOICE
 
-Minimalist Minecraft-name-based social communication app concept, with a dark violet interface.
+A minimalist, dark-violet social communication app for friends. The interface uses Minecraft nicknames as public identities, with private messages and group calls.
 
-## Repository status
+## Included in this repository
 
-The current branch contains the responsive frontend prototype and the first Supabase database migration.
+- Vite frontend with responsive desktop/mobile layout.
+- Supabase Auth adapter for nickname + password sign-in.
+- Profiles, friend requests, accepted friendships and private direct messages.
+- Realtime updates for friend requests and direct messages.
+- Group call creation and invitations.
+- LiveKit client integration for voice, camera and screen sharing.
+- Supabase Edge Function that issues short-lived LiveKit room tokens only to authenticated room members.
+- Row Level Security policies for all public tables.
 
-## Frontend prototype
+## Setup (one time)
 
-- Responsive login and registration screens.
-- Minecraft-style username validation (3–16 letters, numbers, underscores).
-- Home, friends and messages navigation.
-- Browser microphone permission test.
-- Local screen-capture preview using `getDisplayMedia`.
+### 1. Install and configure the frontend
 
-The current `index.html` is still a local-only prototype. It does not yet authenticate against Supabase or synchronize messages. Do not use real passwords in this demo.
+Requirements: Node.js 22+ and npm.
 
-## Supabase database setup
+```bash
+npm install
+cp .env.example .env
+npm run dev
+```
 
-1. Create a Supabase project.
-2. Open **SQL Editor** and run [supabase/schema.sql](supabase/schema.sql).
-3. In **Authentication → Providers → Email**, enable Email/Password. For a username-only experience, the planned client auth adapter will map each validated nickname to a non-deliverable internal identity; this requires email confirmation to be disabled for that provider. Do not use a real email address as a substitute without deciding on the account recovery policy.
-4. Copy the project URL and publishable/anon key from **Project Settings → API**.
-5. Keep the service-role key private. Never commit it or expose it in browser code.
+Put your Supabase Project URL and publishable key in `.env`. Never use a `service_role` or secret key in the frontend.
 
-The schema creates:
-- `profiles` with unique Minecraft-style nicknames.
-- `friend_requests` with pending/accepted/rejected states.
-- `messages` for direct messages.
-- Row Level Security policies for profile access, friend requests and direct messages.
-- A trigger that creates a profile from Auth user metadata.
-- Realtime publication entries for messages and friend requests.
+### 2. Configure Supabase Auth
 
-## Planned realtime media
+This app offers nickname + password rather than asking the player to type an email. It maps the nickname to an internal address under `voice.invalid` for Supabase Email/Password Auth.
 
-Supabase is for identity, friendships and messages. Group voice and screen broadcasting need a WebRTC SFU such as LiveKit. The browser's local microphone and screen previews are not transmitted to other users yet.
+In Supabase Dashboard:
+- Enable **Authentication → Sign In / Providers → Email**.
+- Disable email confirmations for this username-only mode.
+- Set a strong password policy and rate limits.
+- Understand that this mode has no email-based password recovery. If account recovery is required, add a verified email or another identity provider before launch.
 
-## Run the current prototype
+Do not use this internal-address pattern for an app that requires email verification or email recovery.
 
-Open `index.html` in a modern browser. Microphone and screen capture generally require HTTPS or localhost.
+### 3. Create the database
 
-## GitHub Pages
+Open Supabase **SQL Editor** and run the complete [schema](supabase/schema.sql). It creates the profile trigger, friendships, messages, call rooms, call invitations, RLS policies and Realtime publication entries.
 
-The static prototype can be published with GitHub Pages from the `main` branch, root folder. Backend-dependent functionality will remain unavailable until the Supabase project is configured and the frontend adapter is implemented.
+### 4. Configure LiveKit
+
+Create a LiveKit Cloud project (or operate a compatible LiveKit server). In the LiveKit dashboard copy:
+- WebSocket URL (for example `wss://your-project.livekit.cloud`)
+- API key
+- API secret
+
+Deploy the Edge Function `livekit-token` from `supabase/functions/livekit-token/index.ts` using the Supabase CLI or Dashboard. Set these function secrets:
+- `LIVEKIT_URL`
+- `LIVEKIT_API_KEY`
+- `LIVEKIT_API_SECRET`
+
+The function also uses Supabase's injected `SUPABASE_URL` and `SUPABASE_ANON_KEY`. Keep the LiveKit API secret server-side only. The function validates the caller's Supabase session and active call membership before issuing a one-hour room token.
+
+### 5. Build and deploy
+
+```bash
+npm run build
+npm run preview
+```
+
+Deploy the generated `dist/` directory to a static host (Cloudflare Pages, Netlify, Vercel or another HTTPS host). GitHub Pages can host the built frontend, but it does not run the Vite dev server.
+
+## Security notes
+
+- Every public database table has RLS enabled.
+- Messages are readable/writable only by accepted friends.
+- Friend requests can be answered only by the recipient.
+- Call tokens are created server-side after checking room membership.
+- The LiveKit API secret and any Supabase service-role key must never be committed or shipped to the browser.
+- The public nickname is stored in profile metadata; authorization relies on Auth user IDs, not editable nickname metadata.
+
+## Current status
+
+The app source and integrations are committed. Live sign-in, database synchronization and media calls become operational after the Supabase and LiveKit setup above. This repository cannot test external service credentials that have not been supplied.
