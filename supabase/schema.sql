@@ -228,6 +228,10 @@ create or replace function private.add_new_profile_to_global_call()
 returns trigger language plpgsql security definer set search_path=''
 as $$
 begin
+ insert into public.call_rooms(room_key,title,created_by)
+ values('voice-global-community','Servidor Global',new.id)
+ on conflict(room_key) do nothing;
+
  insert into public.call_members(room_id,user_id,status)
  select cr.id,new.id,'invited'
  from public.call_rooms cr
